@@ -21,6 +21,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var loginError: String?
     @Published private(set) var showTrackInfoInHUD: Bool { didSet { hud.trackInfo.enabled = showTrackInfoInHUD } }
     @Published private(set) var showTrackInfoInMenu: Bool
+    @Published private(set) var playVolumeSound: Bool
     var showTrackInfo: Bool { showTrackInfoInHUD || showTrackInfoInMenu }
     @Published private(set) var hudVisible = false
     @Published private(set) var menuVisible = false
@@ -40,6 +41,7 @@ final class AppModel: ObservableObject {
 
     private let defaults = UserDefaults.standard
     private let hud = SonosHUD()
+    private let volumeSound = VolumeSound()
     private var listener: MediaKeys?
     private var pendingCommands = 0
     private var trackTimer: Timer?
@@ -62,6 +64,7 @@ final class AppModel: ObservableObject {
         inverted = defaults.bool(forKey: "inverted")
         showTrackInfoInHUD = defaults.object(forKey: "showTrackInfoInHUD") as? Bool ?? false
         showTrackInfoInMenu = defaults.object(forKey: "showTrackInfoInMenu") as? Bool ?? false
+        playVolumeSound = defaults.object(forKey: "playVolumeSound") as? Bool ?? false
         hud.trackInfo.enabled = showTrackInfoInHUD
         hud.onVisibilityChange = { [weak self] visible in self?.setHUDVisible(visible) }
         hud.beforePresentation = { [weak self] present in
@@ -126,6 +129,12 @@ final class AppModel: ObservableObject {
             trackRefreshPending = false
         }
         updateTrackPolling()
+    }
+
+    func setPlayVolumeSound(_ value: Bool) {
+        playVolumeSound = value
+        defaults.set(value, forKey: "playVolumeSound")
+        if value { volumeSound.play() }
     }
 
     func setHUDVisible(_ visible: Bool) {
@@ -203,7 +212,9 @@ final class AppModel: ObservableObject {
                 guard let self = self, self.controlsClient === client else { return }
                 self.controlsBusy = false
                 switch result {
-                case .success(let controls): self.controls = controls
+                case .success(let controls):
+                    self.controls = controls
+                    if volume != nil && self.playVolumeSound { self.volumeSound.play() }
                 case .failure(let error):
                     self.controls = nil
                     self.controlsError = error.localizedDescription
@@ -346,12 +357,14 @@ final class AppModel: ObservableObject {
         keys.onPending = { [weak self, weak keys] volume in
             guard let self = self, let keys = keys, self.listener === keys else { return }
             self.pendingCommands += 1
+            if volume && self.playVolumeSound { self.volumeSound.prepare() }
             self.hud.show(room: room, feedback: .loading(volume: volume))
         }
         keys.onFeedback = { [weak self, weak keys] feedback in
             guard let self = self, let keys = keys, self.listener === keys else { return }
             self.pendingCommands -= 1
             self.error = nil
+            if case .volume = feedback, self.playVolumeSound { self.volumeSound.play() }
             if self.showTrackInfo {
                 switch feedback {
                 case .next, .previous, .restarted: self.refreshTrack()
