@@ -22,16 +22,24 @@ final class VolumeSound {
         return player
     }
 
-    func play() {
+    /// Call when a volume command starts, so the output is awake when `play()` follows.
+    func prepare() {
         queue.async { [self] in
-            sound?.pause()
-            sound?.currentTime = 0
-            sound?.play()
+            _ = sound
             guard let keepAwake = keepAwake, keepAwake.duration > 0 else { return }
             keepAwake.pause()
             keepAwake.currentTime = 0
             keepAwake.numberOfLoops = Int(10 / keepAwake.duration)
             keepAwake.play()
+        }
+    }
+
+    /// Call after Sonos applies the new volume. An earlier sound would play at the previous level.
+    func play() {
+        queue.async { [self] in
+            sound?.pause()
+            sound?.currentTime = 0
+            sound?.play()
         }
     }
 }
