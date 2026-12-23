@@ -326,6 +326,21 @@ final class Sonos {
         }
     }
 
+    /// TV input has no transport controls. The Mac may be what plays through it.
+    /// An idle soundbar reports an empty source until the TV input has sound again.
+    func playsTVInput() throws -> Bool {
+        do {
+            let (_, coordinator) = try target()
+            guard let media = try? soap(coordinator, "AVTransport", "GetMediaInfo", [("InstanceID", "0")]) else { return false }
+            let source = media.value("CurrentURI")
+            let hasTVInput = coordinator.services.contains { $0.type.contains(":HTControl:") }
+            return source.hasPrefix("x-sonos-htastream:") || (source.isEmpty && hasTVInput)
+        } catch {
+            invalidateCache()
+            throw error
+        }
+    }
+
     func perform(_ command: String, volumeStep: Int? = nil) throws -> SonosFeedback {
         do {
             let instance = [("InstanceID", "0")]

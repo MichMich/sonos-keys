@@ -64,6 +64,9 @@ In this mode, the app removes the selected modifiers from the Mac media-key even
 Caps Lock uses its on/off state. Fn depends on your keyboard.
 Option-volume can conflict with macOS sound settings.
 
+While the room plays TV input, or is a soundbar with no source, Play/Pause, Previous, and Next go to your Mac, because Sonos cannot control that source.
+Volume and Mute still control Sonos.
+
 Previous checks the source's available actions before a restart or previous-track command.
 A restart requires a seek action and a position above 3 seconds.
 The app reports **Track restarted** only after the same track returns near its start.
