@@ -132,6 +132,7 @@ This works with Wi-Fi, Ethernet, and Manual IP. It needs no Wi-Fi name or locati
 ## Local network behavior
 
 Automatic discovery first uses SSDP, the local device discovery protocol.
+The app sends the SSDP search on every active IPv4 network interface, so it also reaches your speakers while a VPN is connected.
 If SSDP finds no usable speaker, the app tries Bonjour (`_sonos._tcp`) for up to 2.5 seconds.
 Manual IP skips both discovery methods and reads the speaker directly over HTTP on TCP port 1400.
 Devices without a Bonjour advertisement need SSDP or Manual IP.
@@ -140,6 +141,7 @@ Playback controls target the group's coordinator, the speaker that manages group
 Volume and mute target the selected room.
 Your Mac must reach both that room and its coordinator on TCP port 1400.
 Across VLANs, Bonjour needs an mDNS reflector or proxy. Routing and firewall rules must permit the HTTP connections.
+If your VPN blocks local network access, allow it in the VPN app. Manual IP cannot bypass that block.
 For Manual IP, a DHCP reservation keeps the address stable.
 
 The app caches discovered devices until a command error.
