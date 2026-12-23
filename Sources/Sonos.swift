@@ -12,6 +12,7 @@ enum SonosFeedback {
     case previous
     case previousUnavailable
     case restarted
+    case tvInput
     case muted(Bool)
 }
 
@@ -347,6 +348,9 @@ final class Sonos {
             }
 
             let (_, coordinator) = try target()
+            // TV input has no transport controls. The Mac may be what plays through it.
+            if let media = try? soap(coordinator, "AVTransport", "GetMediaInfo", instance),
+               media.value("CurrentURI").hasPrefix("x-sonos-htastream:") { return .tvInput }
             switch command {
             case "play":
                 let state = try soap(coordinator, "AVTransport", "GetTransportInfo", instance).value("CurrentTransportState")

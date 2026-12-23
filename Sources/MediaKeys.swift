@@ -89,6 +89,7 @@ final class MediaKeys {
                     let result = try sonos.perform(command, volumeStep: volumeStep)
                     DispatchQueue.main.async { [weak self] in
                         if volume { self?.volumePending = false }
+                        if case .tvInput = result { Self.sendToMac(code) }
                         feedback?(result)
                     }
                 } catch {
@@ -101,6 +102,17 @@ final class MediaKeys {
             }
         }
         return nil
+    }
+
+    /// Presses a media key for the Mac. It enters after this app's event tap, so the app does not capture it again.
+    static func sendToMac(_ code: Int) {
+        for state in [0x0a, 0x0b] { macEvent(code, state: state)?.post(tap: .cgSessionEventTap) }
+    }
+
+    static func macEvent(_ code: Int, state: Int) -> CGEvent? {
+        NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(state << 8)),
+                           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
+                           subtype: 8, data1: (code << 16) | (state << 8), data2: -1)?.cgEvent
     }
 
     static var permissionPage: String? {
