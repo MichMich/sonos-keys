@@ -130,6 +130,19 @@ struct SettingsView: View {
                         }
                     }
 
+                    SettingsCard(title: "Volume sound", icon: "speaker.wave.2.fill") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Toggle("Play a sound when volume changes", isOn: Binding(
+                                get: { model.playVolumeSound },
+                                set: { model.setPlayVolumeSound($0) }
+                            ))
+                            .toggleStyle(SettingsToggleStyle())
+                            Text("Plays the macOS volume sound through \(model.audioOutputName).")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
                     SettingsCard(title: "Media keys", icon: "keyboard") {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Modifier keys").font(.system(size: 12, weight: .medium))

@@ -87,6 +87,7 @@ During a command, the controls keep their normal colors and ignore extra clicks.
 The menu reads room volume and mute on open and every 5 seconds while visible.
 The slider sends `SetVolume` after release. Media keys use `SetRelativeVolume` for each volume adjustment.
 Both volume controls turn mute off after the volume changes.
+With the volume sound enabled, both also play the macOS volume sound through the current Mac output. It starts off.
 
 Track info has separate switches for the HUD and menu. Both start off.
 When enabled, the app shows the cover, title, and artist from Sonos. Radio can show station details.
@@ -111,6 +112,7 @@ The scroll area keeps the Close button visible.
 
 - Choose a discovered room. Use **Refresh** to repeat discovery.
 - Choose a volume step from 1 to 20.
+- Enable **Play a sound when volume changes** to hear the macOS volume sound after each Sonos volume change.
 - Choose the modifiers and the default media-key route.
 - Enable track info separately for the HUD and menu.
 - Enable **Automatically enable when Sonos is available** to follow your selected room's availability.
