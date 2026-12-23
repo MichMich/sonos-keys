@@ -72,7 +72,9 @@ final class MediaKeys {
             let volume = command == "up" || command == "down"
             if volume && volumePending { return nil }
             if volume { volumePending = true }
-            onPending?(volume)
+            let playback = !volume && command != "mute"
+            let pending = onPending
+            if !playback { pending?(volume) }
             let feedback = onFeedback
             let failure = onError
             let volumeStep = volumeStep
@@ -81,15 +83,24 @@ final class MediaKeys {
             commandLock.unlock()
             worker.async { [weak self, sonos] in
                 guard let self = self else { return }
-                self.commandLock.lock()
-                let current = self.commandGeneration == generation
-                self.commandLock.unlock()
-                guard current else { return }
+                guard self.isCurrent(generation) else { return }
+                let tvInput = playback ? Result { try sonos.playsTVInput() } : .success(false)
+                if case .success(true) = tvInput {
+                    DispatchQueue.main.async { [weak self] in
+                        // stop() changes the generation, so a disabled listener sends nothing.
+                        guard let self = self, self.isCurrent(generation) else { return }
+                        Self.sendToMac(code)
+                    }
+                    return
+                }
+                guard self.isCurrent(generation) else { return }
+                // The loading HUD waits for the source check, so it never appears for TV input.
+                if playback { DispatchQueue.main.async { pending?(false) } }
                 do {
+                    _ = try tvInput.get()
                     let result = try sonos.perform(command, volumeStep: volumeStep)
                     DispatchQueue.main.async { [weak self] in
                         if volume { self?.volumePending = false }
-                        if case .tvInput = result { Self.sendToMac(code) }
                         feedback?(result)
                     }
                 } catch {
@@ -102,6 +113,12 @@ final class MediaKeys {
             }
         }
         return nil
+    }
+
+    private func isCurrent(_ generation: Int) -> Bool {
+        commandLock.lock()
+        defer { commandLock.unlock() }
+        return commandGeneration == generation
     }
 
     /// Presses a media key for the Mac. It enters after this app's event tap, so the app does not capture it again.

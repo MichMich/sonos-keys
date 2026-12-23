@@ -157,7 +157,6 @@ private struct HUDView: View {
         case .previous: return ("Previous track", "backward.end.fill", nil)
         case .previousUnavailable: return ("Previous unavailable", "backward.end.fill", nil)
         case .restarted: return ("Track restarted", "arrow.counterclockwise", nil)
-        case .tvInput: return ("TV input", "tv", nil)
         case .muted(let muted):
             return (muted ? "Muted" : "Unmuted", muted ? "speaker.slash.fill" : "speaker.wave.2.fill", nil)
         }

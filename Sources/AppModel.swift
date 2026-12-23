@@ -196,7 +196,6 @@ final class AppModel: ObservableObject {
                 else {
                     let feedback = try client.perform(command)
                     if case .previousUnavailable = feedback { throw Failure(message: "Previous is unavailable for this source.") }
-                    if case .tvInput = feedback { throw Failure(message: "Playback controls are unavailable for TV input.") }
                 }
                 return try client.controls()
             }
@@ -359,10 +358,7 @@ final class AppModel: ObservableObject {
                 default: break
                 }
             }
-            if self.pendingCommands == 0 {
-                if case .tvInput = feedback { self.hud.hide() }
-                else { self.hud.show(room: room, feedback: feedback) }
-            }
+            if self.pendingCommands == 0 { self.hud.show(room: room, feedback: feedback) }
         }
         keys.onError = { [weak self, weak keys] message in
             guard let self = self, let keys = keys, self.listener === keys else { return }
