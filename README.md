@@ -112,7 +112,7 @@ The scroll area keeps the Close button visible.
 
 - Choose a discovered room. Use **Refresh** to repeat discovery.
 - Choose a volume step from 1 to 20.
-- Enable **Play a sound when volume changes** to hear the macOS volume sound after each Sonos volume change.
+- Enable **Play a sound when volume changes** to hear the macOS volume sound when you change the Sonos volume.
 - Choose the modifiers and the default media-key route.
 - Enable track info separately for the HUD and menu.
 - Enable **Automatically enable when Sonos is available** to follow your selected room's availability.

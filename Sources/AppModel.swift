@@ -357,13 +357,13 @@ final class AppModel: ObservableObject {
         keys.onPending = { [weak self, weak keys] volume in
             guard let self = self, let keys = keys, self.listener === keys else { return }
             self.pendingCommands += 1
+            if volume && self.playVolumeSound { self.volumeSound.play() }
             self.hud.show(room: room, feedback: .loading(volume: volume))
         }
         keys.onFeedback = { [weak self, weak keys] feedback in
             guard let self = self, let keys = keys, self.listener === keys else { return }
             self.pendingCommands -= 1
             self.error = nil
-            if case .volume = feedback, self.playVolumeSound { self.volumeSound.play() }
             if self.showTrackInfo {
                 switch feedback {
                 case .next, .previous, .restarted: self.refreshTrack()
