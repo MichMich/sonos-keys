@@ -1,7 +1,6 @@
 import AppKit
 import Combine
 import ServiceManagement
-import CoreAudio
 
 final class AppModel: ObservableObject {
     @Published private(set) var enabled = false { didSet { updateStatusIcon() } }
@@ -21,14 +20,17 @@ final class AppModel: ObservableObject {
     @Published private(set) var loginError: String?
     @Published private(set) var showTrackInfoInHUD: Bool { didSet { hud.trackInfo.enabled = showTrackInfoInHUD } }
     @Published private(set) var showTrackInfoInMenu: Bool
-    @Published private(set) var playVolumeSound: Bool
+    @Published private(set) var volumeSoundEnabled: Bool
     var showTrackInfo: Bool { showTrackInfoInHUD || showTrackInfoInMenu }
     @Published private(set) var hudVisible = false
     @Published private(set) var menuVisible = false
     @Published private(set) var track: SonosTrack? { didSet { hud.trackInfo.track = track } }
     @Published private(set) var trackLoading = false
     @Published private(set) var trackError: String?
-    @Published private(set) var audioOutputName = "Mac"
+    @Published private(set) var audioOutput: AudioOutput?
+    @Published private(set) var audioOutputs: [AudioOutput] = []
+    /// The Mac output that feeds the Sonos room. Nil means any output.
+    @Published private(set) var sonosOutput: AudioOutput?
     @Published private(set) var controls: SonosControls?
     @Published private(set) var controlsLoading = false
     @Published private(set) var controlsBusy = false
@@ -39,9 +41,19 @@ final class AppModel: ObservableObject {
         MediaKeys.modifiers.filter { modifiers.contains($0.flag) }.map { $0.symbol }.joined(separator: " + ")
     }
 
+    var audioOutputName: String { audioOutput?.name ?? "Mac" }
+
+    private var sonosOutputActive: Bool { !inverted || sonosOutput == nil || sonosOutput?.uid == audioOutput?.uid }
+    /// Where media keys go without modifiers. Another Mac output reverses "Control Sonos by default".
+    var controlsSonosByDefault: Bool { inverted && sonosOutputActive }
+    /// Through another output, the sound would not play at the Sonos level.
+    private var playVolumeSound: Bool { volumeSoundEnabled && sonosOutputActive }
+    var volumeSoundOutputName: String { inverted ? sonosOutput?.name ?? audioOutputName : audioOutputName }
+
     private let defaults = UserDefaults.standard
     private let hud = SonosHUD()
     private let volumeSound = VolumeSound()
+    private let outputMonitor = AudioOutputMonitor()
     private var listener: MediaKeys?
     private var pendingCommands = 0
     private var trackTimer: Timer?
@@ -64,13 +76,18 @@ final class AppModel: ObservableObject {
         inverted = defaults.bool(forKey: "inverted")
         showTrackInfoInHUD = defaults.object(forKey: "showTrackInfoInHUD") as? Bool ?? false
         showTrackInfoInMenu = defaults.object(forKey: "showTrackInfoInMenu") as? Bool ?? false
-        playVolumeSound = defaults.object(forKey: "playVolumeSound") as? Bool ?? false
+        if let uid = defaults.string(forKey: "sonosOutputUID") {
+            sonosOutput = AudioOutput(uid: uid, name: defaults.string(forKey: "sonosOutputName") ?? uid)
+        }
+        volumeSoundEnabled = defaults.object(forKey: "playVolumeSound") as? Bool ?? false
         hud.trackInfo.enabled = showTrackInfoInHUD
         hud.onVisibilityChange = { [weak self] visible in self?.setHUDVisible(visible) }
         hud.beforePresentation = { [weak self] present in
             if let closeMenu = self?.closeMenu { closeMenu(present) }
             else { present() }
         }
+        outputMonitor.onChange = { [weak self] in self?.refreshAudioOutputs() }
+        refreshAudioOutputs()
         refreshLoginStatus()
         updateTrackPolling()
         if automaticControl { startAvailability() }
@@ -115,8 +132,19 @@ final class AppModel: ObservableObject {
             }
             else if wasEnabled || enableFirstRoom { enable() }
         } else {
-            listener?.update(modifiers: modifiers, inverted: inverted, volumeStep: volumeStep)
+            updateListener()
         }
+    }
+
+    private func updateListener() {
+        listener?.update(modifiers: modifiers, inverted: controlsSonosByDefault, volumeStep: volumeStep)
+    }
+
+    func setSonosOutput(_ output: AudioOutput?) {
+        sonosOutput = output
+        defaults.set(output?.uid, forKey: "sonosOutputUID")
+        defaults.set(output?.name, forKey: "sonosOutputName")
+        updateListener()
     }
 
     func setShowTrackInfo(inHUD: Bool, inMenu: Bool) {
@@ -132,7 +160,7 @@ final class AppModel: ObservableObject {
     }
 
     func setPlayVolumeSound(_ value: Bool) {
-        playVolumeSound = value
+        volumeSoundEnabled = value
         defaults.set(value, forKey: "playVolumeSound")
         if value { volumeSound.play() }
     }
@@ -148,7 +176,7 @@ final class AppModel: ObservableObject {
         controlsTimer?.invalidate()
         controlsTimer = nil
         if visible {
-            refreshAudioOutputName()
+            refreshAudioOutputs()
             refreshControls()
             let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in self?.refreshControls() }
             RunLoop.main.add(timer, forMode: .common)
@@ -225,20 +253,10 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func refreshAudioOutputName() {
-        audioOutputName = "Mac"
-        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-                                                  mScope: kAudioObjectPropertyScopeGlobal,
-                                                  mElement: kAudioObjectPropertyElementMain)
-        var device = AudioDeviceID(kAudioObjectUnknown)
-        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr,
-              device != kAudioObjectUnknown else { return }
-        address.mSelector = kAudioObjectPropertyName
-        var name: CFString = "" as CFString
-        size = UInt32(MemoryLayout<CFString>.size)
-        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &name) == noErr else { return }
-        if !(name as String).isEmpty { audioOutputName = name as String }
+    func refreshAudioOutputs() {
+        audioOutput = AudioOutputMonitor.current
+        audioOutputs = AudioOutputMonitor.all
+        updateListener()
     }
 
     private func updateTrackPolling(refresh: Bool = true) {
@@ -349,7 +367,7 @@ final class AppModel: ObservableObject {
         error = nil
         permissionPage = nil
         let room = room
-        let keys = MediaKeys(Sonos(SonosSettings(room: room, volumeStep: volumeStep, speakerIP: speakerIP)), modifiers: modifiers, inverted: inverted, volumeStep: volumeStep)
+        let keys = MediaKeys(Sonos(SonosSettings(room: room, volumeStep: volumeStep, speakerIP: speakerIP)), modifiers: modifiers, inverted: controlsSonosByDefault, volumeStep: volumeStep)
         keys.onDiscoveryError = { [weak self, weak keys] message in
             guard let self = self, let keys = keys, self.listener === keys else { return }
             self.error = message

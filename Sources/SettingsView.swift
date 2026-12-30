@@ -19,6 +19,12 @@ struct SettingsView: View {
         Array(Set(model.rooms + (room.isEmpty ? [] : [room]))).sorted()
     }
 
+    /// Keeps the chosen output in the list while it is disconnected.
+    private var outputChoices: [AudioOutput] {
+        guard let chosen = model.sonosOutput, !model.audioOutputs.contains(where: { $0.uid == chosen.uid }) else { return model.audioOutputs }
+        return model.audioOutputs + [chosen]
+    }
+
     private func close() {
         if let onClose = onClose { onClose() }
         else { dismiss() }
@@ -133,11 +139,11 @@ struct SettingsView: View {
                     SettingsCard(title: "Volume sound", icon: "speaker.wave.2.fill") {
                         VStack(alignment: .leading, spacing: 8) {
                             Toggle("Play a sound when volume changes", isOn: Binding(
-                                get: { model.playVolumeSound },
+                                get: { model.volumeSoundEnabled },
                                 set: { model.setPlayVolumeSound($0) }
                             ))
                             .toggleStyle(SettingsToggleStyle())
-                            Text("Plays the macOS volume sound through \(model.audioOutputName).")
+                            Text("Plays the macOS volume sound through \(model.volumeSoundOutputName).")
                                 .font(.caption).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -146,7 +152,7 @@ struct SettingsView: View {
                     SettingsCard(title: "Media keys", icon: "keyboard") {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Modifier keys").font(.system(size: 12, weight: .medium))
-                            Text(inverted
+                            Text(model.controlsSonosByDefault
                                  ? "Hold all selected keys with a media key to control your Mac."
                                  : "Hold all selected keys with a media key to control Sonos.")
                                 .font(.caption).foregroundStyle(.secondary)
@@ -167,10 +173,30 @@ struct SettingsView: View {
                             Divider()
                             Toggle("Control Sonos by default", isOn: $inverted)
                                 .toggleStyle(SettingsToggleStyle())
+                            if inverted {
+                                HStack {
+                                    Text("When Mac output is")
+                                    Spacer()
+                                    Picker("When Mac output is", selection: Binding(
+                                        get: { model.sonosOutput?.uid },
+                                        set: { uid in model.setSonosOutput(outputChoices.first { $0.uid == uid }) }
+                                    )) {
+                                        Text("Any output").tag(String?.none)
+                                        ForEach(outputChoices, id: \.uid) { Text($0.name).tag(String?.some($0.uid)) }
+                                    }
+                                    .labelsHidden()
+                                    .fixedSize()
+                                }
+                                Text(model.sonosOutput == nil
+                                     ? "Choose the output that feeds your Sonos room to keep media keys on your Mac for other outputs, such as headphones."
+                                     : "With any other output, media keys control your Mac. Hold the modifier keys to control Sonos.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                             PanelSection(background: .black.opacity(0.08), padding: 12) {
                                 ShortcutRoutingView(room: room.isEmpty ? "Choose a room" : room,
                                                     audioOutput: model.audioOutputName,
-                                                    modifier: model.modifierTitle, inverted: inverted)
+                                                    modifier: model.modifierTitle, inverted: model.controlsSonosByDefault)
                             }
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                             Text("Select at least one key. Caps Lock uses its on/off state. Fn depends on your keyboard.")
@@ -262,7 +288,7 @@ struct SettingsView: View {
         }
         .frame(width: 440, height: min(640, (NSScreen.main?.visibleFrame.height ?? 740) - 100))
         .onChange(of: scenePhase) { phase in
-            if phase == .active { model.refreshLoginStatus(); model.refreshAudioOutputName() }
+            if phase == .active { model.refreshLoginStatus(); model.refreshAudioOutputs() }
         }
         .onChange(of: room) { _ in applySettings() }
         .onChange(of: speakerIP) { _ in applySettings() }
@@ -278,7 +304,7 @@ struct SettingsView: View {
             modifiers = model.modifiers
             inverted = model.inverted
             model.refreshLoginStatus()
-            model.refreshAudioOutputName()
+            model.refreshAudioOutputs()
             loaded = true
             model.discoverRooms(speakerIP: speakerIP)
         }
