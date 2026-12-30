@@ -136,6 +136,8 @@ The app sends the SSDP search on every active IPv4 network interface, so it also
 If SSDP finds no usable speaker, the app tries Bonjour (`_sonos._tcp`) for up to 2.5 seconds.
 Manual IP skips both discovery methods and reads the speaker directly over HTTP on TCP port 1400.
 Devices without a Bonjour advertisement need SSDP or Manual IP.
+If discovery reaches several separate Sonos systems, such as one at home and one over a VPN, Settings lists the rooms of all of them.
+If two systems use the same room name, use Manual IP to choose the system.
 
 Playback controls target the group's coordinator, the speaker that manages group playback.
 Volume and mute target the selected room.

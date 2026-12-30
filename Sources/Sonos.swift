@@ -118,6 +118,8 @@ final class Sonos {
         guard !speakers.isEmpty else {
             throw Failure(message: "No Sonos speakers responded to SSDP or Bonjour. Check the network and firewall, or use Manual IP.")
         }
+        // Discovery returns speakers in random order.
+        speakers.sort { $0.uuid < $1.uuid }
     }
 
     private func ssdpLocations() throws -> Set<URL> {
@@ -240,29 +242,69 @@ final class Sonos {
         if let cachedTopology = cachedTopology, Date().timeIntervalSince(topologyFetchedAt) < 5 {
             return cachedTopology
         }
+        let systems = try topologies(stopAtRoom: true)
+        let topology = systems.first { !roomMembers(in: $0).isEmpty } ?? systems[0]
+        cachedTopology = topology
+        topologyFetchedAt = Date()
+        return topology
+    }
+
+    /// Several Sonos systems can be reachable at once, and each speaker only knows its own system.
+    /// Reads every system once, starting with the selected room's speaker.
+    private func topologies(stopAtRoom: Bool) throws -> [Element] {
         do {
             if speakers.isEmpty { try discover() }
             let type = "urn:schemas-upnp-org:service:ZoneGroupTopology:1"
-            guard let seed = speakers.first(where: { speaker in speaker.services.contains(where: { $0.type == type }) }) else {
+            let seeds = speakers.filter { speaker in speaker.services.contains(where: { $0.type == type }) }
+            guard !seeds.isEmpty else {
                 let devices = speakers.map { "\($0.room) (\($0.location.host ?? $0.uuid))" }.joined(separator: ", ")
                 throw Failure(message: "No discovered Sonos device offers ZoneGroupTopology. Devices: \(devices)")
             }
-            let state = try soap(seed, "ZoneGroupTopology", "GetZoneGroupState").value("ZoneGroupState")
-            let topology = try XML.parse(Data(state.utf8))
-            guard !topology.all("ZoneGroup").isEmpty else {
-                throw Failure(message: "Sonos returned no groups from \(seed.room) (\(seed.location.host ?? seed.uuid)).")
+            let inRoom = seeds.filter { $0.room.caseInsensitiveCompare(settings.room) == .orderedSame }
+            let others = seeds.filter { $0.room.caseInsensitiveCompare(settings.room) != .orderedSame }
+            let started = Date()
+            var systems: [Element] = []
+            var known = Set<String>()
+            var failure: Error?
+            for seed in inRoom + others where !known.contains(seed.uuid) {
+                do {
+                    let system = try topology(from: seed)
+                    systems.append(system)
+                    if stopAtRoom && !roomMembers(in: system).isEmpty { return systems }
+                    known.formUnion((system.all("ZoneGroupMember") + system.all("Satellite")).compactMap { $0.attributes["UUID"] })
+                } catch {
+                    failure = error
+                    // A request times out after 5 seconds. Do not wait that long for every speaker.
+                    if Date().timeIntervalSince(started) >= 5 { break }
+                }
             }
-            cachedTopology = topology
-            topologyFetchedAt = Date()
-            return topology
+            // The selected room can be in the system that failed.
+            if let failure = failure, stopAtRoom || systems.isEmpty { throw failure }
+            return systems
         } catch {
             invalidateCache()
             throw error
         }
     }
 
+    private func topology(from seed: Speaker) throws -> Element {
+        let state = try soap(seed, "ZoneGroupTopology", "GetZoneGroupState").value("ZoneGroupState")
+        let topology = try XML.parse(Data(state.utf8))
+        guard !topology.all("ZoneGroup").isEmpty else {
+            throw Failure(message: "Sonos returned no groups from \(seed.room) (\(seed.location.host ?? seed.uuid)).")
+        }
+        return topology
+    }
+
+    private func roomMembers(in topology: Element) -> [Element] {
+        topology.all("ZoneGroupMember").filter {
+            $0.attributes["Invisible"] != "1" && $0.attributes["ZoneName"]?.caseInsensitiveCompare(settings.room) == .orderedSame
+        }
+    }
+
     func roomNames() throws -> [String] {
-        let names = try topology().all("ZoneGroupMember").compactMap { member -> String? in
+        let members = try topologies(stopAtRoom: false).flatMap { $0.all("ZoneGroupMember") }
+        let names = members.compactMap { member -> String? in
             guard member.attributes["Invisible"] != "1" else { return nil }
             return member.attributes["ZoneName"]
         }
@@ -271,9 +313,7 @@ final class Sonos {
 
     private func target() throws -> (Speaker, Speaker) {
         let topology = try topology()
-        let matches = topology.all("ZoneGroupMember").filter {
-            $0.attributes["Invisible"] != "1" && $0.attributes["ZoneName"]?.caseInsensitiveCompare(settings.room) == .orderedSame
-        }
+        let matches = roomMembers(in: topology)
         guard matches.count == 1, let member = matches.first, let uuid = member.attributes["UUID"] else {
             throw Failure(message: "Room \(settings.room) matched \(matches.count) visible rooms. Check the config.")
         }
