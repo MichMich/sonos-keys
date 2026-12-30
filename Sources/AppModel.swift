@@ -187,6 +187,21 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Keeps the closed menu current after a media key, so it opens at the new state.
+    private func updateControls(after feedback: SonosFeedback) {
+        guard var controls = controls else { return refreshControls() }
+        switch feedback {
+        case .volume(let level):
+            controls.volume = level
+            controls.muted = false
+        case .muted(let muted): controls.muted = muted
+        case .playing: controls.playing = true
+        case .paused: controls.playing = false
+        default: return
+        }
+        self.controls = controls
+    }
+
     func control(_ command: String, volume: Int? = nil) {
         guard !controlsBusy, let client = controlsClient, let state = controls else { return }
         switch command {
@@ -372,6 +387,7 @@ final class AppModel: ObservableObject {
                 }
             }
             if self.pendingCommands == 0 { self.hud.show(room: room, feedback: feedback) }
+            self.updateControls(after: feedback)
         }
         keys.onError = { [weak self, weak keys] message in
             guard let self = self, let keys = keys, self.listener === keys else { return }
