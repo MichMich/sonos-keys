@@ -15,8 +15,33 @@ enum SonosFeedback {
     case muted(Bool)
 }
 
+struct SonosRoom: Identifiable, Equatable {
+    let id: String // Sonos UUID, not the room name or its current IP
+    let name: String
+    let host: String?
+
+    func label(in rooms: [SonosRoom]) -> String {
+        let duplicates = rooms.filter { $0.id != id && $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        guard !duplicates.isEmpty else { return name }
+        let address = duplicates.contains { $0.host == host } ? id : (host ?? id)
+        return "\(name) (\(address))"
+    }
+
+    static func saved(in defaults: UserDefaults) -> SonosRoom? {
+        // Old versions only stored a name. Even a single name match could be another household.
+        guard let id = defaults.string(forKey: "roomUUID"), !id.isEmpty,
+              let name = defaults.string(forKey: "room"), !name.isEmpty else { return nil }
+        return SonosRoom(id: id, name: name, host: nil)
+    }
+
+    static func save(_ room: SonosRoom?, in defaults: UserDefaults) {
+        defaults.set(room?.id, forKey: "roomUUID")
+        defaults.set(room?.name, forKey: "room")
+    }
+}
+
 struct SonosSettings {
-    let room: String
+    let room: SonosRoom?
     let volumeStep: Int
     let speakerIP: String
 }
@@ -61,7 +86,12 @@ final class Sonos {
     private var cachedTopology: Element?
     private var topologyFetchedAt = Date.distantPast
 
-    init(_ settings: SonosSettings) { self.settings = settings }
+    private let discovery: (() -> [URL])?
+
+    init(_ settings: SonosSettings, discovery: (() -> [URL])? = nil) {
+        self.settings = settings
+        self.discovery = discovery
+    }
 
     private func request(_ url: URL, body: String? = nil, action: String? = nil) throws -> Data {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
@@ -110,9 +140,9 @@ final class Sonos {
             speakers = [try describe(location)]
             return
         }
-        let locations = (try? ssdpLocations()) ?? []
+        let locations = discovery?() ?? Array((try? ssdpLocations()) ?? [])
         speakers = locations.compactMap { try? describe($0) }
-        if speakers.isEmpty {
+        if speakers.isEmpty && discovery == nil {
             speakers = BonjourDiscovery().locations().compactMap { try? describe($0) }
         }
         guard !speakers.isEmpty else {
@@ -218,24 +248,19 @@ final class Sonos {
     }
 
     func checkAvailability() throws {
-        do {
-            if let selectedRoom = selectedRoom {
-                let speaker = try describe(selectedRoom.location)
-                guard speaker.uuid == selectedRoom.uuid,
-                      speaker.room.caseInsensitiveCompare(settings.room) == .orderedSame else {
-                    throw Failure(message: "The selected Sonos room changed.")
-                }
-                self.selectedRoom = speaker
-            } else {
-                try discover()
-                let matches = speakers.filter { $0.room.caseInsensitiveCompare(settings.room) == .orderedSame }
-                if matches.count == 1 { selectedRoom = matches[0] }
-                else { _ = try target() }
+        _ = try verifiedRoom()
+    }
+
+    // A cached IP is only a hint. Check it before every volume/mute operation,
+    // including the media-key fast path, and rediscover if DHCP moved the room.
+    private func verifiedRoom() throws -> Speaker {
+        if let selectedRoom = selectedRoom {
+            if let device = try? describe(selectedRoom.location), device.uuid == settings.room?.id {
+                return device
             }
-        } catch {
             invalidateCache()
-            throw error
         }
+        return try target().0
     }
 
     private func topology() throws -> Element {
@@ -260,8 +285,8 @@ final class Sonos {
                 let devices = speakers.map { "\($0.room) (\($0.location.host ?? $0.uuid))" }.joined(separator: ", ")
                 throw Failure(message: "No discovered Sonos device offers ZoneGroupTopology. Devices: \(devices)")
             }
-            let inRoom = seeds.filter { $0.room.caseInsensitiveCompare(settings.room) == .orderedSame }
-            let others = seeds.filter { $0.room.caseInsensitiveCompare(settings.room) != .orderedSame }
+            let inRoom = seeds.filter { $0.uuid == settings.room?.id }
+            let others = seeds.filter { $0.uuid != settings.room?.id }
             let started = Date()
             var systems: [Element] = []
             var known = Set<String>()
@@ -297,40 +322,69 @@ final class Sonos {
     }
 
     private func roomMembers(in topology: Element) -> [Element] {
-        topology.all("ZoneGroupMember").filter {
-            $0.attributes["Invisible"] != "1" && $0.attributes["ZoneName"]?.caseInsensitiveCompare(settings.room) == .orderedSame
+        guard let id = settings.room?.id else { return [] }
+        return topology.all("ZoneGroupMember").filter {
+            $0.attributes["Invisible"] != "1" && $0.attributes["UUID"] == id
         }
     }
 
-    func roomNames() throws -> [String] {
+    func rooms() throws -> [SonosRoom] {
         let members = try topologies(stopAtRoom: false).flatMap { $0.all("ZoneGroupMember") }
-        let names = members.compactMap { member -> String? in
-            guard member.attributes["Invisible"] != "1" else { return nil }
-            return member.attributes["ZoneName"]
+        var seen = Set<String>()
+        return members.compactMap { member -> SonosRoom? in
+            guard member.attributes["Invisible"] != "1",
+                  let id = member.attributes["UUID"], !id.isEmpty,
+                  let name = member.attributes["ZoneName"], !name.isEmpty,
+                  seen.insert(id).inserted else { return nil }
+            let host = member.attributes["Location"].flatMap { URL(string: $0)?.host }
+            return SonosRoom(id: id, name: name, host: host)
+        }.sorted {
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
         }
-        return Array(Set(names)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
-    private func target() throws -> (Speaker, Speaker) {
+    private func target(refreshGroup: Bool = false) throws -> (Speaker, Speaker) {
+        guard let room = settings.room, !room.id.isEmpty else {
+            throw Failure(message: "Choose a Sonos room in Settings.")
+        }
+        if refreshGroup { cachedTopology = nil }
+        let hadCache = !speakers.isEmpty
+        do {
+            return try resolve(room)
+        } catch {
+            // Retry discovery only, never replay a command.
+            invalidateCache()
+            guard hadCache else { throw error }
+            return try resolve(room)
+        }
+    }
+
+    private func resolve(_ selection: SonosRoom) throws -> (Speaker, Speaker) {
         let topology = try topology()
         let matches = roomMembers(in: topology)
-        guard matches.count == 1, let member = matches.first, let uuid = member.attributes["UUID"] else {
-            throw Failure(message: "Room \(settings.room) matched \(matches.count) visible rooms. Check the config.")
+        guard matches.count == 1, let member = matches.first else {
+            throw Failure(message: "The selected Sonos room (\(selection.name)) is unavailable.")
         }
+        let uuid = selection.id
         guard let group = topology.all("ZoneGroup").first(where: { $0.all("ZoneGroupMember").contains(where: { $0.attributes["UUID"] == uuid }) }),
               let coordinatorID = group.attributes["Coordinator"],
               let coordinatorMember = group.all("ZoneGroupMember").first(where: { $0.attributes["UUID"] == coordinatorID }) else {
             throw Failure(message: "The Sonos group coordinator is absent.")
         }
         func speaker(_ member: Element) throws -> Speaker {
-            if let device = speakers.first(where: { $0.uuid == member.attributes["UUID"] }) { return device }
-            guard let location = member.attributes["Location"], let url = URL(string: location) else { throw Failure(message: "The Sonos speaker location is absent.") }
+            guard let id = member.attributes["UUID"], !id.isEmpty,
+                  let location = member.attributes["Location"], let url = URL(string: location) else {
+                throw Failure(message: "The Sonos speaker location is absent.")
+            }
             let device = try describe(url)
-            speakers.append(device)
+            guard device.uuid == id else {
+                throw Failure(message: "The Sonos speaker at this address changed.")
+            }
             return device
         }
         let room = try speaker(member)
-        let coordinator = try speaker(coordinatorMember)
+        let coordinator = coordinatorID == uuid ? room : try speaker(coordinatorMember)
         selectedRoom = room
         return (room, coordinator)
     }
@@ -382,7 +436,7 @@ final class Sonos {
 
     func setVolume(_ volume: Int) throws {
         do {
-            let room = try target().0
+            let room = try verifiedRoom()
             _ = try soap(room, "RenderingControl", "SetVolume",
                          [("InstanceID", "0"), ("Channel", "Master"), ("DesiredVolume", String(min(100, max(0, volume))))])
             _ = try soap(room, "RenderingControl", "SetMute",
@@ -397,7 +451,7 @@ final class Sonos {
     /// An idle soundbar reports an empty source until the TV input has sound again.
     func playsTVInput() throws -> Bool {
         do {
-            let (_, coordinator) = try target()
+            let (_, coordinator) = try target(refreshGroup: true)
             guard let media = try? soap(coordinator, "AVTransport", "GetMediaInfo", [("InstanceID", "0")]) else { return false }
             let source = media.value("CurrentURI")
             let hasTVInput = coordinator.services.contains { $0.type.contains(":HTControl:") }
@@ -412,9 +466,7 @@ final class Sonos {
         do {
             let instance = [("InstanceID", "0")]
             if command == "up" || command == "down" || command == "mute" {
-                let room: Speaker
-                if let selectedRoom = selectedRoom { room = selectedRoom }
-                else { room = try target().0 }
+                let room = try verifiedRoom()
                 let rendering = instance + [("Channel", "Master")]
                 if command == "mute" {
                     let muted = try soap(room, "RenderingControl", "GetMute", rendering).value("CurrentMute")
@@ -428,7 +480,7 @@ final class Sonos {
                 return .volume(level)
             }
 
-            let (_, coordinator) = try target()
+            let (_, coordinator) = try target(refreshGroup: true)
             switch command {
             case "play":
                 let state = try soap(coordinator, "AVTransport", "GetTransportInfo", instance).value("CurrentTransportState")

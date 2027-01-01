@@ -8,15 +8,17 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var loaded = false
-    @State private var room = ""
     @State private var speakerIP = ""
     @State private var manual = false
     @State private var inverted = false
     @State private var volumeStep = 2
     @State private var modifiers: NSEvent.ModifierFlags = .command
 
-    private var roomChoices: [String] {
-        Array(Set(model.rooms + (room.isEmpty ? [] : [room]))).sorted()
+    private var roomID: Binding<String> {
+        Binding(get: { model.selection?.id ?? "" }, set: { id in
+            guard id.isEmpty || model.rooms.contains(where: { $0.id == id }) else { return }
+            applySettings(selection: model.rooms.first { $0.id == id })
+        })
     }
 
     private func close() {
@@ -24,7 +26,9 @@ struct SettingsView: View {
         else { dismiss() }
     }
 
-    private func applySettings() {
+    private func applySettings() { applySettings(selection: model.selection) }
+
+    private func applySettings(selection: SonosRoom?) {
         guard loaded else { return }
         var ip = ""
         if manual {
@@ -32,7 +36,7 @@ struct SettingsView: View {
             var address = in_addr()
             if inet_pton(AF_INET, ip, &address) != 1 { ip = model.speakerIP }
         }
-        model.save(room: room, speakerIP: ip, volumeStep: volumeStep, modifiers: modifiers, inverted: inverted)
+        model.save(selection: selection, speakerIP: ip, volumeStep: volumeStep, modifiers: modifiers, inverted: inverted)
     }
 
     private var volumeBar: some View {
@@ -97,12 +101,19 @@ struct SettingsView: View {
                                     .font(.caption).foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
-                            Picker("Sonos room", selection: $room) {
+                            Picker("Sonos room", selection: roomID) {
                                 Text("Choose a room").tag("")
-                                ForEach(roomChoices, id: \.self) { Text($0).tag($0) }
+                                if let saved = model.selection, !model.rooms.contains(where: { $0.id == saved.id }) {
+                                    Text("\(saved.name) (not found)").tag(saved.id).disabled(true)
+                                }
+                                ForEach(model.rooms) { Text($0.label(in: model.rooms)).tag($0.id) }
                             }
                             .labelsHidden()
                             .frame(maxWidth: .infinity)
+                            if model.needsRoomConfirmation {
+                                Text("Choose your room again to confirm the speaker after upgrading.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                             if let error = model.discoveryError {
                                 Text(error).font(.caption).foregroundStyle(.red)
                             } else if !model.discovering && model.rooms.isEmpty {
@@ -168,7 +179,7 @@ struct SettingsView: View {
                             Toggle("Control Sonos by default", isOn: $inverted)
                                 .toggleStyle(SettingsToggleStyle())
                             PanelSection(background: .black.opacity(0.08), padding: 12) {
-                                ShortcutRoutingView(room: room.isEmpty ? "Choose a room" : room,
+                                ShortcutRoutingView(room: model.room.isEmpty ? "Choose a room" : model.room,
                                                     audioOutput: model.audioOutputName,
                                                     modifier: model.modifierTitle, inverted: inverted)
                             }
@@ -264,14 +275,12 @@ struct SettingsView: View {
         .onChange(of: scenePhase) { phase in
             if phase == .active { model.refreshLoginStatus(); model.refreshAudioOutputName() }
         }
-        .onChange(of: room) { _ in applySettings() }
         .onChange(of: speakerIP) { _ in applySettings() }
         .onChange(of: manual) { _ in applySettings() }
         .onChange(of: volumeStep) { _ in applySettings() }
         .onChange(of: modifiers) { _ in applySettings() }
         .onChange(of: inverted) { _ in applySettings() }
         .onAppear {
-            room = model.room
             speakerIP = model.speakerIP
             manual = !model.speakerIP.isEmpty
             volumeStep = model.volumeStep

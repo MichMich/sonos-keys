@@ -140,7 +140,9 @@ If SSDP finds no usable speaker, the app tries Bonjour (`_sonos._tcp`) for up to
 Manual IP skips both discovery methods and reads the speaker directly over HTTP on TCP port 1400.
 Devices without a Bonjour advertisement need SSDP or Manual IP.
 If discovery reaches several separate Sonos systems, such as one at home and one over a VPN, Settings lists the rooms of all of them.
-If two systems use the same room name, use Manual IP to choose the system.
+Rooms with the same name show their speaker addresses in Settings. Sonos Keys remembers the selected speaker by UUID, not by name or address.
+**Upgrading from 0.8 or earlier?** Choose your room again once in Settings. Until then, media-key control stays off.
+If the selected speaker is unavailable, the app will not switch to a different speaker with the same name.
 
 Playback controls target the group's coordinator, the speaker that manages group playback.
 Volume and mute target the selected room.
@@ -150,7 +152,7 @@ If your VPN blocks local network access, allow it in the VPN app. Manual IP cann
 For Manual IP, a DHCP reservation keeps the address stable.
 
 The app caches discovered devices until a command error.
-Group topology stays cached for 5 seconds, so group changes can take 5 seconds to appear.
+The display can cache group topology for 5 seconds. Playback commands refresh the coordinator; volume and mute verify the selected speaker directly.
 Failed commands do not retry automatically.
 
 ## Build from source
