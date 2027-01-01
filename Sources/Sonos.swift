@@ -118,49 +118,78 @@ final class Sonos {
         guard !speakers.isEmpty else {
             throw Failure(message: "No Sonos speakers responded to SSDP or Bonjour. Check the network and firewall, or use Manual IP.")
         }
+        // Discovery returns speakers in random order.
+        speakers.sort { $0.uuid < $1.uuid }
     }
 
     private func ssdpLocations() throws -> Set<URL> {
-        let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
-        guard fd >= 0 else { throw Failure(message: "Cannot open the SSDP socket.") }
-        defer { close(fd) }
-        var timeout = timeval(tv_sec: 0, tv_usec: 250_000)
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        var local = sockaddr_in()
-        local.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        local.sin_family = sa_family_t(AF_INET)
-        let bound = withUnsafePointer(to: &local) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        // A VPN can own the default multicast route, so search on every interface.
+        // Each needs its own socket: switching one socket between interfaces loses replies.
+        var sockets = multicastInterfaces().compactMap { ssdpSearch(on: $0) }.map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }
+        let descriptors = sockets.map { $0.fd }
+        defer { descriptors.forEach { close($0) } }
+        guard !sockets.isEmpty else { throw Failure(message: "Cannot send the SSDP discovery request.") }
+        let deadline = Date().addingTimeInterval(2.5)
+        var locations = Set<URL>()
+        var buffer = [UInt8](repeating: 0, count: 8192)
+        while Date() < deadline {
+            if poll(&sockets, nfds_t(sockets.count), 250) < 0 {
+                if errno == EINTR { continue }
+                throw Failure(message: "Cannot receive SSDP responses.")
+            }
+            for index in sockets.indices where sockets[index].revents != 0 {
+                let count = recv(sockets[index].fd, &buffer, buffer.count, MSG_DONTWAIT)
+                if count < 0 {
+                    // poll skips negative descriptors, so a failed interface does not stop the others.
+                    if errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR { sockets[index].fd = -1 }
+                    continue
+                }
+                let response = String(decoding: buffer.prefix(count), as: UTF8.self)
+                for line in response.components(separatedBy: "\r\n") {
+                    guard let colon = line.firstIndex(of: ":"), line[..<colon].lowercased() == "location" else { continue }
+                    if let url = URL(string: line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)) { locations.insert(url) }
+                }
+            }
         }
-        guard bound == 0 else { throw Failure(message: "Cannot bind the SSDP socket.") }
+        return locations
+    }
+
+    private func ssdpSearch(on interface: in_addr) -> Int32? {
+        let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        guard fd >= 0 else { return nil }
+        var interface = interface
         var destination = sockaddr_in()
         destination.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         destination.sin_family = sa_family_t(AF_INET)
         destination.sin_port = UInt16(1900).bigEndian
         inet_pton(AF_INET, "239.255.255.250", &destination.sin_addr)
         let search = Data("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: urn:schemas-upnp-org:device:ZonePlayer:1\r\n\r\n".utf8)
-        let sent = search.withUnsafeBytes { bytes in
-            withUnsafePointer(to: &destination) { pointer in
-                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(fd, bytes.baseAddress, bytes.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
-            }
+        guard setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &interface, socklen_t(MemoryLayout<in_addr>.size)) == 0,
+              search.withUnsafeBytes({ bytes in
+                  withUnsafePointer(to: &destination) { pointer in
+                      pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(fd, bytes.baseAddress, bytes.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+                  }
+              }) == search.count else {
+            close(fd)
+            return nil
         }
-        guard sent == search.count else { throw Failure(message: "Cannot send the SSDP discovery request.") }
-        let deadline = Date().addingTimeInterval(2.5)
-        var locations = Set<URL>()
-        var buffer = [UInt8](repeating: 0, count: 8192)
-        while Date() < deadline {
-            let count = recv(fd, &buffer, buffer.count, 0)
-            if count < 0 {
-                if errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR { continue }
-                throw Failure(message: "Cannot receive SSDP responses.")
-            }
-            let response = String(decoding: buffer.prefix(count), as: UTF8.self)
-            for line in response.components(separatedBy: "\r\n") {
-                guard let colon = line.firstIndex(of: ":"), line[..<colon].lowercased() == "location" else { continue }
-                if let url = URL(string: line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)) { locations.insert(url) }
-            }
+        return fd
+    }
+
+    private func multicastInterfaces() -> [in_addr] {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0 else { return [] }
+        defer { freeifaddrs(list) }
+        var addresses: [in_addr] = []
+        var next = list
+        while let interface = next?.pointee {
+            next = interface.ifa_next
+            let flags = Int32(bitPattern: interface.ifa_flags)
+            guard flags & IFF_UP != 0, flags & IFF_MULTICAST != 0, flags & IFF_LOOPBACK == 0,
+                  let address = interface.ifa_addr, address.pointee.sa_family == sa_family_t(AF_INET) else { continue }
+            addresses.append(address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr })
         }
-        return locations
+        return addresses
     }
 
     private func soap(_ speaker: Speaker, _ name: String, _ action: String, _ arguments: [(String, String)] = []) throws -> Element {
@@ -213,29 +242,69 @@ final class Sonos {
         if let cachedTopology = cachedTopology, Date().timeIntervalSince(topologyFetchedAt) < 5 {
             return cachedTopology
         }
+        let systems = try topologies(stopAtRoom: true)
+        let topology = systems.first { !roomMembers(in: $0).isEmpty } ?? systems[0]
+        cachedTopology = topology
+        topologyFetchedAt = Date()
+        return topology
+    }
+
+    /// Several Sonos systems can be reachable at once, and each speaker only knows its own system.
+    /// Reads every system once, starting with the selected room's speaker.
+    private func topologies(stopAtRoom: Bool) throws -> [Element] {
         do {
             if speakers.isEmpty { try discover() }
             let type = "urn:schemas-upnp-org:service:ZoneGroupTopology:1"
-            guard let seed = speakers.first(where: { speaker in speaker.services.contains(where: { $0.type == type }) }) else {
+            let seeds = speakers.filter { speaker in speaker.services.contains(where: { $0.type == type }) }
+            guard !seeds.isEmpty else {
                 let devices = speakers.map { "\($0.room) (\($0.location.host ?? $0.uuid))" }.joined(separator: ", ")
                 throw Failure(message: "No discovered Sonos device offers ZoneGroupTopology. Devices: \(devices)")
             }
-            let state = try soap(seed, "ZoneGroupTopology", "GetZoneGroupState").value("ZoneGroupState")
-            let topology = try XML.parse(Data(state.utf8))
-            guard !topology.all("ZoneGroup").isEmpty else {
-                throw Failure(message: "Sonos returned no groups from \(seed.room) (\(seed.location.host ?? seed.uuid)).")
+            let inRoom = seeds.filter { $0.room.caseInsensitiveCompare(settings.room) == .orderedSame }
+            let others = seeds.filter { $0.room.caseInsensitiveCompare(settings.room) != .orderedSame }
+            let started = Date()
+            var systems: [Element] = []
+            var known = Set<String>()
+            var failure: Error?
+            for seed in inRoom + others where !known.contains(seed.uuid) {
+                do {
+                    let system = try topology(from: seed)
+                    systems.append(system)
+                    if stopAtRoom && !roomMembers(in: system).isEmpty { return systems }
+                    known.formUnion((system.all("ZoneGroupMember") + system.all("Satellite")).compactMap { $0.attributes["UUID"] })
+                } catch {
+                    failure = error
+                    // A request times out after 5 seconds. Do not wait that long for every speaker.
+                    if Date().timeIntervalSince(started) >= 5 { break }
+                }
             }
-            cachedTopology = topology
-            topologyFetchedAt = Date()
-            return topology
+            // The selected room can be in the system that failed.
+            if let failure = failure, stopAtRoom || systems.isEmpty { throw failure }
+            return systems
         } catch {
             invalidateCache()
             throw error
         }
     }
 
+    private func topology(from seed: Speaker) throws -> Element {
+        let state = try soap(seed, "ZoneGroupTopology", "GetZoneGroupState").value("ZoneGroupState")
+        let topology = try XML.parse(Data(state.utf8))
+        guard !topology.all("ZoneGroup").isEmpty else {
+            throw Failure(message: "Sonos returned no groups from \(seed.room) (\(seed.location.host ?? seed.uuid)).")
+        }
+        return topology
+    }
+
+    private func roomMembers(in topology: Element) -> [Element] {
+        topology.all("ZoneGroupMember").filter {
+            $0.attributes["Invisible"] != "1" && $0.attributes["ZoneName"]?.caseInsensitiveCompare(settings.room) == .orderedSame
+        }
+    }
+
     func roomNames() throws -> [String] {
-        let names = try topology().all("ZoneGroupMember").compactMap { member -> String? in
+        let members = try topologies(stopAtRoom: false).flatMap { $0.all("ZoneGroupMember") }
+        let names = members.compactMap { member -> String? in
             guard member.attributes["Invisible"] != "1" else { return nil }
             return member.attributes["ZoneName"]
         }
@@ -244,9 +313,7 @@ final class Sonos {
 
     private func target() throws -> (Speaker, Speaker) {
         let topology = try topology()
-        let matches = topology.all("ZoneGroupMember").filter {
-            $0.attributes["Invisible"] != "1" && $0.attributes["ZoneName"]?.caseInsensitiveCompare(settings.room) == .orderedSame
-        }
+        let matches = roomMembers(in: topology)
         guard matches.count == 1, let member = matches.first, let uuid = member.attributes["UUID"] else {
             throw Failure(message: "Room \(settings.room) matched \(matches.count) visible rooms. Check the config.")
         }
