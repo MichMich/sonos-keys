@@ -48,7 +48,8 @@ jobs:
           app='build/DerivedData/Build/Products/Release/Sonos Keys.app'
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$app/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $GITHUB_RUN_NUMBER" "$app/Contents/Info.plist"
-          lipo "$app/Contents/MacOS/SonosKeys" -verify_arch arm64 x86_64
+          lipo "$app/Contents/MacOS/SonosKeys" -verify_arch arm64
+          lipo "$app/Contents/MacOS/SonosKeys" -verify_arch x86_64
 
       - name: Sign app
         env:

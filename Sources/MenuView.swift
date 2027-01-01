@@ -33,7 +33,9 @@ struct MenuView: View {
                             .accessibilityLabel("Enable Sonos keys")
                     }
                     if model.room.isEmpty {
-                        Text("Choose a room in Settings to use your media keys.")
+                        Text(model.needsRoomConfirmation
+                             ? "Choose your room again in Settings to confirm the speaker after upgrading."
+                             : "Choose a room in Settings to use your media keys.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
