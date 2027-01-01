@@ -162,7 +162,7 @@ final class AppModel: ObservableObject {
     func setPlayVolumeSound(_ value: Bool) {
         volumeSoundEnabled = value
         defaults.set(value, forKey: "playVolumeSound")
-        if value { volumeSound.play() }
+        if playVolumeSound { volumeSound.play() }
     }
 
     func setHUDVisible(_ visible: Bool) {
