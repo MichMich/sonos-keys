@@ -248,7 +248,7 @@ final class AppModel: ObservableObject {
                 case .success(let controls):
                     self.controls = controls
                     // A media key can have silenced the speaker since this command changed the volume.
-                    if let volume = volume, (controls.volume ?? volume) > 0, controls.muted != true,
+                    if let volume = volume, volume > 0, controls.volume != 0, controls.muted != true,
                        self.playVolumeSound { self.volumeSound.play() }
                 case .failure(let error):
                     self.controls = nil

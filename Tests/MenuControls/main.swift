@@ -190,6 +190,7 @@ precondition(sounds(from: 20, to: 2) == 1, "A slider change is silent")
 precondition(sounds(from: 20, to: 0) == 0, "The slider plays a sound at volume 0")
 precondition(sounds(from: 20, to: 10) { pressKey(model, to: 8) } == 1, "A key that leaves the speaker audible stops the slider's sound")
 precondition(sounds(from: 20, to: 2) { pressKey(model, to: 0) } == 0, "The slider plays a sound after a key set volume 0")
+precondition(sounds(from: 10, to: 0) { pressKey(model, to: 2) } == 0, "The slider repeats the sound of a key that raised volume 0")
 precondition(sounds(from: 20, to: 10) { toggleMute() } == 0, "The slider plays a sound after the mute key")
 // Play/Pause has no volume of its own, so the slider's new volume counts.
 precondition(sounds(from: 20, to: 0) { model.updateControls(after: .playing) } == 0, "Play/Pause brings back the old volume")
