@@ -55,6 +55,7 @@ final class AppModel: ObservableObject {
     private let trackWorker = DispatchQueue(label: "sonos-keys.track-info")
     private var controlsClient: Sonos?
     private var controlsTimer: Timer?
+    private var controlsRevision = 0
     private let controlsWorker = DispatchQueue(label: "sonos-keys.menu-controls")
     private var availability: SonosAvailability?
     private var automaticOverride = false
@@ -173,12 +174,15 @@ final class AppModel: ObservableObject {
         }
         guard let client = controlsClient else { return }
         controlsLoading = true
+        let revision = controlsRevision
         controlsWorker.async { [weak self] in
             let result = Result { try client.controls() }
             DispatchQueue.main.async {
                 guard let self = self, self.controlsClient === client else { return }
                 self.controlsLoading = false
                 guard !self.controlsBusy else { return }
+                // A media key changed the speaker during this read, so read again.
+                guard self.controlsRevision == revision else { return self.refreshControls() }
                 switch result {
                 case .success(let controls):
                     self.controls = controls
@@ -190,6 +194,22 @@ final class AppModel: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Keeps the closed menu current after a media key, so it opens at the new state.
+    func updateControls(after feedback: SonosFeedback) {
+        controlsRevision += 1
+        guard var controls = controls else { return refreshControls() }
+        switch feedback {
+        case .volume(let level):
+            controls.volume = level
+            controls.muted = false
+        case .muted(let muted): controls.muted = muted
+        case .playing: controls.playing = true
+        case .paused: controls.playing = false
+        default: return
+        }
+        self.controls = controls
     }
 
     func control(_ command: String, volume: Int? = nil) {
@@ -204,6 +224,7 @@ final class AppModel: ObservableObject {
         }
         controlsBusy = true
         controlsError = nil
+        let revision = controlsRevision
         controlsWorker.async { [weak self] in
             let result = Result {
                 if let volume = volume { try client.setVolume(volume) }
@@ -216,7 +237,9 @@ final class AppModel: ObservableObject {
             DispatchQueue.main.async {
                 guard let self = self, self.controlsClient === client else { return }
                 self.controlsBusy = false
-                switch result {
+                // Keep what a media key changed during this command, and read again.
+                let newer = self.controlsRevision == revision ? nil : self.controls
+                switch result.map({ newer ?? $0 }) {
                 case .success(let controls):
                     self.controls = controls
                     if volume != nil && self.playVolumeSound { self.volumeSound.play() }
@@ -225,6 +248,7 @@ final class AppModel: ObservableObject {
                     self.controlsError = error.localizedDescription
                     self.controlsClient = nil
                 }
+                if newer != nil { self.refreshControls() }
                 if self.showTrackInfo { self.refreshTrack() }
             }
         }
@@ -377,6 +401,7 @@ final class AppModel: ObservableObject {
                 }
             }
             if self.pendingCommands == 0 { self.hud.show(room: room, feedback: feedback) }
+            self.updateControls(after: feedback)
         }
         keys.onError = { [weak self, weak keys] message in
             guard let self = self, let keys = keys, self.listener === keys else { return }

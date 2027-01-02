@@ -88,6 +88,7 @@ Unsupported transport actions stay dimmed and disabled.
 The speaker icon shows a spinner while controls load or a command runs. The menu keeps the same height.
 During a command, the controls keep their normal colors and ignore extra clicks.
 The menu reads room volume and mute on open and every 5 seconds while visible.
+Media keys also update the closed menu, so it opens at the current volume.
 The slider sends `SetVolume` after release. Media keys use `SetRelativeVolume` for each volume adjustment.
 Both volume controls turn mute off after the volume changes.
 With the volume sound enabled, both also play the macOS volume sound through the current Mac output. It starts off.

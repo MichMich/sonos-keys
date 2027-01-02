@@ -54,9 +54,9 @@ struct SonosTrack {
 }
 
 struct SonosControls {
-    let volume: Int?
-    let muted: Bool?
-    let playing: Bool
+    var volume: Int?
+    var muted: Bool?
+    var playing: Bool
     let canPlayPause: Bool
     let canPrevious: Bool
     let canNext: Bool
