@@ -224,6 +224,11 @@ final class AppModel: ObservableObject {
         }
         controlsBusy = true
         controlsError = nil
+        if let volume = volume {
+            // A media key during this command then builds on the new level, not on the old one.
+            controls?.volume = volume
+            controls?.muted = false
+        }
         let revision = controlsRevision
         controlsWorker.async { [weak self] in
             let result = Result {
@@ -242,7 +247,9 @@ final class AppModel: ObservableObject {
                 switch result.map({ newer ?? $0 }) {
                 case .success(let controls):
                     self.controls = controls
-                    if volume != nil && self.playVolumeSound { self.volumeSound.play() }
+                    // A media key can have silenced the speaker since this command changed the volume.
+                    if let volume = volume, volume > 0, controls.volume != 0, controls.muted != true,
+                       self.playVolumeSound { self.volumeSound.play() }
                 case .failure(let error):
                     self.controls = nil
                     self.controlsError = error.localizedDescription
@@ -393,7 +400,7 @@ final class AppModel: ObservableObject {
             guard let self = self, let keys = keys, self.listener === keys else { return }
             self.pendingCommands -= 1
             self.error = nil
-            if case .volume = feedback, self.playVolumeSound { self.volumeSound.play() }
+            if case .volume(let level) = feedback, level > 0, self.playVolumeSound { self.volumeSound.play() }
             if self.showTrackInfo {
                 switch feedback {
                 case .next, .previous, .restarted: self.refreshTrack()

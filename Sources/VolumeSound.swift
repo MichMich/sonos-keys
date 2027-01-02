@@ -37,7 +37,8 @@ final class VolumeSound {
     /// Call after Sonos applies the new volume. An earlier sound would play at the previous level.
     func play() {
         queue.async { [self] in
-            sound?.pause()
+            // pause() keeps the old position's buffers, so a quick second bump would lose its loud start.
+            sound?.stop()
             sound?.currentTime = 0
             sound?.play()
         }

@@ -92,6 +92,7 @@ Media keys also update the closed menu, so it opens at the current volume.
 The slider sends `SetVolume` after release. Media keys use `SetRelativeVolume` for each volume adjustment.
 Both volume controls turn mute off after the volume changes.
 With the volume sound enabled, both also play the macOS volume sound through the current Mac output. It starts off.
+There is no sound at volume 0, as on a muted Mac.
 
 Track info has separate switches for the HUD and menu. Both start off.
 When enabled, the app shows the cover, title, and artist from Sonos. Radio can show station details.
