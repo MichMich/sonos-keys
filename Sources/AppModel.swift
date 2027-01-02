@@ -6,13 +6,18 @@ import CoreAudio
 final class AppModel: ObservableObject {
     @Published private(set) var enabled = false { didSet { updateStatusIcon() } }
     @Published private(set) var automaticControl: Bool
-    @Published private(set) var room: String
+    @Published private(set) var selection: SonosRoom?
+    var room: String { selection?.name ?? "" }
+    var needsRoomConfirmation: Bool { selection == nil && defaults.string(forKey: "room")?.isEmpty == false }
+    private var sonosSettings: SonosSettings {
+        SonosSettings(room: selection, volumeStep: volumeStep, speakerIP: speakerIP)
+    }
     @Published private(set) var speakerIP: String
     @Published private(set) var inverted: Bool
     @Published private(set) var volumeStep: Int
     @Published private(set) var error: String?
     @Published private(set) var modifiers: NSEvent.ModifierFlags
-    @Published private(set) var rooms: [String] = []
+    @Published private(set) var rooms: [SonosRoom] = []
     @Published private(set) var discovering = false
     @Published private(set) var discoveryError: String?
     @Published private(set) var permissionPage: String?
@@ -50,6 +55,7 @@ final class AppModel: ObservableObject {
     private let trackWorker = DispatchQueue(label: "sonos-keys.track-info")
     private var controlsClient: Sonos?
     private var controlsTimer: Timer?
+    private var controlsRevision = 0
     private let controlsWorker = DispatchQueue(label: "sonos-keys.menu-controls")
     private var availability: SonosAvailability?
     private var automaticOverride = false
@@ -57,7 +63,7 @@ final class AppModel: ObservableObject {
 
     init() {
         automaticControl = defaults.bool(forKey: "automaticControl")
-        room = defaults.string(forKey: "room") ?? ""
+        selection = SonosRoom.saved(in: defaults)
         speakerIP = defaults.string(forKey: "speakerIP") ?? ""
         volumeStep = min(20, max(1, defaults.object(forKey: "volumeStep") as? Int ?? 2))
         modifiers = NSEvent.ModifierFlags(rawValue: UInt(defaults.object(forKey: "modifiers") as? Int ?? Int(NSEvent.ModifierFlags.command.rawValue)))
@@ -79,11 +85,11 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func save(room: String, speakerIP: String, volumeStep: Int, modifiers: NSEvent.ModifierFlags, inverted: Bool) {
-        let room = room.trimmingCharacters(in: .whitespacesAndNewlines)
+    func save(selection: SonosRoom?, speakerIP: String, volumeStep: Int, modifiers: NSEvent.ModifierFlags, inverted: Bool) {
         let speakerIP = speakerIP.trimmingCharacters(in: .whitespacesAndNewlines)
-        let roomChanged = self.room != room || self.speakerIP != speakerIP
-        let enableFirstRoom = self.room.isEmpty && !room.isEmpty && defaults.object(forKey: "enabled") as? Bool != false
+        let selectionChanged = self.selection?.id != selection?.id
+        let roomChanged = selectionChanged || self.speakerIP != speakerIP
+        let enableFirstRoom = self.selection == nil && selection != nil && defaults.object(forKey: "enabled") as? Bool != false
         let wasEnabled = enabled
         guard roomChanged
             || self.volumeStep != volumeStep || self.modifiers != modifiers || self.inverted != inverted else { return }
@@ -91,10 +97,10 @@ final class AppModel: ObservableObject {
         defaults.set(inverted, forKey: "inverted")
         self.modifiers = modifiers
         defaults.set(Int(modifiers.rawValue), forKey: "modifiers")
-        self.room = room
+        self.selection = selection
         self.speakerIP = speakerIP
         self.volumeStep = volumeStep
-        defaults.set(self.room, forKey: "room")
+        if selectionChanged { SonosRoom.save(selection, in: defaults) }
         defaults.set(self.speakerIP, forKey: "speakerIP")
         defaults.set(volumeStep, forKey: "volumeStep")
         if roomChanged {
@@ -164,16 +170,19 @@ final class AppModel: ObservableObject {
     private func refreshControls() {
         guard !room.isEmpty, !controlsLoading, !controlsBusy else { return }
         if controlsClient == nil {
-            controlsClient = Sonos(SonosSettings(room: room, volumeStep: volumeStep, speakerIP: speakerIP))
+            controlsClient = Sonos(sonosSettings)
         }
         guard let client = controlsClient else { return }
         controlsLoading = true
+        let revision = controlsRevision
         controlsWorker.async { [weak self] in
             let result = Result { try client.controls() }
             DispatchQueue.main.async {
                 guard let self = self, self.controlsClient === client else { return }
                 self.controlsLoading = false
                 guard !self.controlsBusy else { return }
+                // A media key changed the speaker during this read, so read again.
+                guard self.controlsRevision == revision else { return self.refreshControls() }
                 switch result {
                 case .success(let controls):
                     self.controls = controls
@@ -185,6 +194,22 @@ final class AppModel: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Keeps the closed menu current after a media key, so it opens at the new state.
+    func updateControls(after feedback: SonosFeedback) {
+        controlsRevision += 1
+        guard var controls = controls else { return refreshControls() }
+        switch feedback {
+        case .volume(let level):
+            controls.volume = level
+            controls.muted = false
+        case .muted(let muted): controls.muted = muted
+        case .playing: controls.playing = true
+        case .paused: controls.playing = false
+        default: return
+        }
+        self.controls = controls
     }
 
     func control(_ command: String, volume: Int? = nil) {
@@ -199,6 +224,7 @@ final class AppModel: ObservableObject {
         }
         controlsBusy = true
         controlsError = nil
+        let revision = controlsRevision
         controlsWorker.async { [weak self] in
             let result = Result {
                 if let volume = volume { try client.setVolume(volume) }
@@ -211,7 +237,9 @@ final class AppModel: ObservableObject {
             DispatchQueue.main.async {
                 guard let self = self, self.controlsClient === client else { return }
                 self.controlsBusy = false
-                switch result {
+                // Keep what a media key changed during this command, and read again.
+                let newer = self.controlsRevision == revision ? nil : self.controls
+                switch result.map({ newer ?? $0 }) {
                 case .success(let controls):
                     self.controls = controls
                     if let volume = volume, volume > 0, self.playVolumeSound { self.volumeSound.play() }
@@ -220,6 +248,7 @@ final class AppModel: ObservableObject {
                     self.controlsError = error.localizedDescription
                     self.controlsClient = nil
                 }
+                if newer != nil { self.refreshControls() }
                 if self.showTrackInfo { self.refreshTrack() }
             }
         }
@@ -258,7 +287,7 @@ final class AppModel: ObservableObject {
             return
         }
         if trackClient == nil {
-            trackClient = Sonos(SonosSettings(room: room, volumeStep: volumeStep, speakerIP: speakerIP))
+            trackClient = Sonos(sonosSettings)
         }
         guard let client = trackClient else { return }
         trackLoading = true
@@ -288,10 +317,10 @@ final class AppModel: ObservableObject {
         guard !discovering else { return }
         discovering = true
         discoveryError = nil
-        let sonos = Sonos(SonosSettings(room: room, volumeStep: volumeStep, speakerIP: speakerIP.trimmingCharacters(in: .whitespacesAndNewlines)))
+        let sonos = Sonos(SonosSettings(room: selection, volumeStep: volumeStep, speakerIP: speakerIP.trimmingCharacters(in: .whitespacesAndNewlines)))
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
-                let rooms = try sonos.roomNames()
+                let rooms = try sonos.rooms()
                 DispatchQueue.main.async {
                     self?.rooms = rooms
                     self?.discovering = false
@@ -331,7 +360,7 @@ final class AppModel: ObservableObject {
         availability?.stop()
         availability = nil
         guard automaticControl, !room.isEmpty else { return }
-        let availability = SonosAvailability(settings: SonosSettings(room: room, volumeStep: volumeStep, speakerIP: speakerIP))
+        let availability = SonosAvailability(settings: sonosSettings)
         availability.onNetworkChange = { [weak self, weak availability] in
             guard let self = self, self.availability === availability else { return }
             self.automaticOverride = false
@@ -349,7 +378,7 @@ final class AppModel: ObservableObject {
         error = nil
         permissionPage = nil
         let room = room
-        let keys = MediaKeys(Sonos(SonosSettings(room: room, volumeStep: volumeStep, speakerIP: speakerIP)), modifiers: modifiers, inverted: inverted, volumeStep: volumeStep)
+        let keys = MediaKeys(Sonos(sonosSettings), modifiers: modifiers, inverted: inverted, volumeStep: volumeStep)
         keys.onDiscoveryError = { [weak self, weak keys] message in
             guard let self = self, let keys = keys, self.listener === keys else { return }
             self.error = message
@@ -372,6 +401,7 @@ final class AppModel: ObservableObject {
                 }
             }
             if self.pendingCommands == 0 { self.hud.show(room: room, feedback: feedback) }
+            self.updateControls(after: feedback)
         }
         keys.onError = { [weak self, weak keys] message in
             guard let self = self, let keys = keys, self.listener === keys else { return }

@@ -88,6 +88,7 @@ Unsupported transport actions stay dimmed and disabled.
 The speaker icon shows a spinner while controls load or a command runs. The menu keeps the same height.
 During a command, the controls keep their normal colors and ignore extra clicks.
 The menu reads room volume and mute on open and every 5 seconds while visible.
+Media keys also update the closed menu, so it opens at the current volume.
 The slider sends `SetVolume` after release. Media keys use `SetRelativeVolume` for each volume adjustment.
 Both volume controls turn mute off after the volume changes.
 With the volume sound enabled, both also play the macOS volume sound through the current Mac output. It starts off.
@@ -136,18 +137,24 @@ This works with Wi-Fi, Ethernet, and Manual IP. It needs no Wi-Fi name or locati
 ## Local network behavior
 
 Automatic discovery first uses SSDP, the local device discovery protocol.
+The app sends the SSDP search on every active IPv4 network interface, so it also reaches your speakers while a VPN is connected.
 If SSDP finds no usable speaker, the app tries Bonjour (`_sonos._tcp`) for up to 2.5 seconds.
 Manual IP skips both discovery methods and reads the speaker directly over HTTP on TCP port 1400.
 Devices without a Bonjour advertisement need SSDP or Manual IP.
+If discovery reaches several separate Sonos systems, such as one at home and one over a VPN, Settings lists the rooms of all of them.
+Rooms with the same name show their speaker addresses in Settings. Sonos Keys remembers the selected speaker by UUID, not by name or address.
+**Upgrading from 0.8 or earlier?** Choose your room again once in Settings. Until then, media-key control stays off.
+If the selected speaker is unavailable, the app will not switch to a different speaker with the same name.
 
 Playback controls target the group's coordinator, the speaker that manages group playback.
 Volume and mute target the selected room.
 Your Mac must reach both that room and its coordinator on TCP port 1400.
 Across VLANs, Bonjour needs an mDNS reflector or proxy. Routing and firewall rules must permit the HTTP connections.
+If your VPN blocks local network access, allow it in the VPN app. Manual IP cannot bypass that block.
 For Manual IP, a DHCP reservation keeps the address stable.
 
 The app caches discovered devices until a command error.
-Group topology stays cached for 5 seconds, so group changes can take 5 seconds to appear.
+The display can cache group topology for 5 seconds. Playback commands refresh the coordinator; volume and mute verify the selected speaker directly.
 Failed commands do not retry automatically.
 
 ## Build from source
