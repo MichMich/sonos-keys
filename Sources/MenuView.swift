@@ -44,7 +44,7 @@ struct MenuView: View {
             if !model.room.isEmpty {
                 PanelSection(background: .black.opacity(0.08), topDivider: true) {
                     ShortcutRoutingView(room: model.room, audioOutput: model.audioOutputName,
-                                        modifier: model.modifierTitle, inverted: model.inverted)
+                                        modifier: model.modifierTitle, inverted: model.controlsSonosByDefault)
                 }
             }
 

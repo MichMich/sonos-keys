@@ -53,6 +53,12 @@ Enable **Control Sonos by default** to reverse the route.
 Media keys alone control Sonos. Hold all selected modifiers to control your Mac.
 In this mode, the app removes the selected modifiers from the Mac media-key event.
 
+If your Mac plays through a soundbar, set **When Mac output is** to the output that feeds it.
+Media keys then control Sonos only while your Mac uses that output.
+With any other output, such as headphones, media keys alone control your Mac, and the selected modifiers control Sonos.
+The volume sound also plays only through the chosen output.
+The default, **Any output**, always controls Sonos.
+
 | Media key | Sonos action |
 | --- | --- |
 | Play/Pause | Toggle playback |
@@ -81,7 +87,7 @@ Extra volume presses do not accumulate while a volume request is pending.
 ## Click menu and track info
 
 The menu shows the selected Sonos room, the current Mac audio output, and their shortcuts.
-It reads the Mac output name each time it opens. Long names have a tooltip.
+The output name and shortcuts update when the Mac output changes. Long names have a tooltip.
 
 One compact row contains Previous, Play/Pause, Next, Mute, and a volume slider.
 Unsupported transport actions stay dimmed and disabled.
@@ -119,6 +125,7 @@ The scroll area keeps the Close button visible.
 - Choose a volume step from 1 to 20.
 - Enable **Play a sound when volume changes** to hear the macOS volume sound when you change the Sonos volume.
 - Choose the modifiers and the default media-key route.
+- With **Control Sonos by default** on, choose the Mac output that it applies to.
 - Enable track info separately for the HUD and menu.
 - Enable **Automatically enable when Sonos is available** to follow your selected room's availability.
 - Enable **Launch at login** to open the app when you sign in.
